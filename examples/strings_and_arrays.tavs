@@ -1,0 +1,34 @@
+// Tavs v2.0 example: strings, homogeneous arrays, break/continue, and GC
+fn join_words(words: string[]) -> string {
+    let out = "";
+    let i = 0;
+    while i < len(words) {
+        if i > 0 {
+            out = out + " ";
+        }
+        out = out + words[i];
+        i = i + 1;
+    }
+    return out;
+}
+
+let words = ["Tavs", "v2.0", "has", "GC"];
+push(words, "arrays!");
+print(join_words(words));
+print(len(words));
+
+let nums: int[] = [];
+let i = 0;
+while i < 10 {
+    i = i + 1;
+    if i % 2 == 0 {
+        continue;
+    }
+    if i > 7 {
+        break;
+    }
+    push(nums, i * i);
+}
+print(nums);
+print(pop(nums));
+print(nums);

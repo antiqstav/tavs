@@ -1,0 +1,13 @@
+// Tavs M3 example: variables, lexical shadowing, booleans, and comparisons
+let x = 4;
+x = x + 1;
+{
+    let x = 99;
+    print(x);
+}
+print(x);
+
+let ready = x == 5;
+print(ready);
+print(x < 10);
+print(ready != false);

@@ -1,0 +1,18 @@
+// Whole-program test: Euclidean GCD + recursion + shadowing + short-circuit
+fn gcd(a: int, b: int) -> int {
+    if b == 0 {
+        return a;
+    }
+    return gcd(b, a % b);
+}
+
+let a = 1071;
+let b = 462;
+{
+    let a = 48;
+    let b = 18;
+    print(gcd(a, b));
+}
+print(gcd(a, b));
+print(false && (1 / 0 == 0));
+print(true || (1 / 0 == 0));

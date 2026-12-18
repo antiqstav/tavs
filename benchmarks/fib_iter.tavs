@@ -1,0 +1,25 @@
+// Benchmark 3: iterative Fibonacci(28) repeated 5,000 times
+// Expected output: 1589055000 (317811 * 5000)
+fn fib_iter(n: int) -> int {
+    if n <= 1 {
+        return n;
+    }
+    let a = 0;
+    let b = 1;
+    let i = 2;
+    while i <= n {
+        let next = a + b;
+        a = b;
+        b = next;
+        i = i + 1;
+    }
+    return b;
+}
+
+let reps = 0;
+let checksum = 0;
+while reps < 5000 {
+    checksum = checksum + fib_iter(28);
+    reps = reps + 1;
+}
+print(checksum);

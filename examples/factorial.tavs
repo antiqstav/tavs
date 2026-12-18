@@ -1,0 +1,13 @@
+// Tavs M5 example: recursive functions and loops (Section 4.5)
+fn factorial(n: int) -> int {
+    if n <= 1 {
+        return 1;
+    }
+    return n * factorial(n - 1);
+}
+
+let i = 1;
+while i <= 6 {
+    print(factorial(i));
+    i = i + 1;
+}

@@ -1,0 +1,10 @@
+// Whole-program negative test: runtime division by zero inside nested calls
+fn divide(a: int, b: int) -> int {
+    return a / b;
+}
+
+fn wrapper(x: int) -> int {
+    return divide(10, x - 5);
+}
+
+print(wrapper(5));

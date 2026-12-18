@@ -1,0 +1,4 @@
+runtime error: division by zero
+at divide
+at wrapper
+at <entry>

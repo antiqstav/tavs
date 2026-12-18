@@ -1,0 +1,21 @@
+# Build outputs
+build/
+out/
+cmake-build-*/
+
+# Visual Studio / MSVC artifacts
+.vs/
+*.user
+*.suo
+*.sln.docstates
+*.pdb
+*.ilk
+*.obj
+*.exe
+*.lib
+
+# Editor / OS clutter
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

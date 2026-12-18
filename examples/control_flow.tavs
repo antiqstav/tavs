@@ -1,0 +1,13 @@
+// Tavs M4 example: while loops, nested if/else, !, and short-circuit && / ||
+let i = 1;
+let sum = 0;
+while i <= 100 {
+    sum = sum + i;
+    i = i + 1;
+}
+print(sum);
+
+// Short-circuit guards protect against division by zero
+print(false && (1 / 0 == 0));
+print(true || (1 / 0 == 0));
+print(!false && (sum == 5050));

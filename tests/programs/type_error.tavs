@@ -1,0 +1,3 @@
+// Whole-program negative test: static type error
+let ready = true;
+print(ready + 1);
