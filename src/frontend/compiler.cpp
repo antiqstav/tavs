@@ -351,7 +351,7 @@ private:
         }
 
         return std::visit(
-            [this, &expr](const auto& e) -> bool {
+            [this](const auto& e) -> bool {
                 using T = std::decay_t<decltype(e)>;
                 if constexpr (std::is_same_v<T, IntLiteralExpr>) {
                     const auto parsed = parse_int64_literal(e.digits, false);

@@ -94,7 +94,7 @@ public:
     [[nodiscard]] ObjArray* as_array() const;
 
     // Value equality for int, bool, dec, f64, string; identity for arrays/views.
-    [[nodiscard]] friend bool operator==(const Value& lhs, const Value& rhs) noexcept;
+    friend bool operator==(const Value& lhs, const Value& rhs) noexcept;
 
 private:
     explicit constexpr Value(std::int64_t v) noexcept : storage_(v) {}
@@ -107,6 +107,7 @@ private:
     std::variant<std::int64_t, bool, DecValue, double, HeapObject*, ViewHandle> storage_;
 };
 
+[[nodiscard]] bool operator==(const Value& lhs, const Value& rhs) noexcept;
 [[nodiscard]] std::string format_value(const Value& value);
 
 } // namespace tavs

@@ -76,6 +76,8 @@ struct JitExecContext {
 
 using JitFnPtr = std::int32_t (*)(JitExecContext* ctx, const std::int64_t* args);
 
+#if defined(_M_X64) || defined(__x86_64__)
+
 // Exact C ABI helper callbacks reusing Tavs's checked portable 128-bit decimal
 // and float conversion math so Native JIT and Bytecode VM agree bit-for-bit.
 extern "C" {
@@ -124,8 +126,6 @@ std::int32_t tavs_jit_f64_to_int(std::uint64_t f_bits, std::int64_t* out) noexce
 }
 
 } // extern "C"
-
-#if defined(_M_X64) || defined(__x86_64__)
 
 constexpr std::uint8_t RAX = 0;
 constexpr std::uint8_t RCX = 1;

@@ -184,52 +184,67 @@ int main(int argc, char** argv) {
     }
     const double vm_vol_ms = std::chrono::duration<double, std::milli>(Clock::now() - vm_v0).count();
 
-    // 3. Tavs Native x86-64 JIT
+    // 3. Tavs Native x86-64 JIT (when supported on host CPU)
+    const bool has_native = (tavs_native_supported() != 0);
     tavs_value jit_pnl{};
-    const auto jit_p0 = Clock::now();
-    if (tavs_call(rt, mod, "portfolio_net_pnl", pnl_args, 4, TAVS_EXEC_NATIVE, &jit_pnl) != TAVS_OK) {
-        std::cerr << "Native JIT error: " << tavs_runtime_last_error(rt) << "\n";
-        return 1;
-    }
-    const double jit_pnl_ms = std::chrono::duration<double, std::milli>(Clock::now() - jit_p0).count();
     tavs_profile jit_pnl_prof{};
-    tavs_runtime_last_profile(rt, &jit_pnl_prof);
-
+    double jit_pnl_ms = 0.0;
     tavs_value jit_vol{};
-    const auto jit_v0 = Clock::now();
-    if (tavs_call(rt, mod, "portfolio_return_volatility", vol_args, 1, TAVS_EXEC_NATIVE, &jit_vol) != TAVS_OK) {
-        std::cerr << "Native JIT vol error: " << tavs_runtime_last_error(rt) << "\n";
-        return 1;
+    double jit_vol_ms = 0.0;
+
+    if (has_native) {
+        const auto jit_p0 = Clock::now();
+        if (tavs_call(rt, mod, "portfolio_net_pnl", pnl_args, 4, TAVS_EXEC_NATIVE, &jit_pnl) != TAVS_OK) {
+            std::cerr << "Native JIT error: " << tavs_runtime_last_error(rt) << "\n";
+            return 1;
+        }
+        jit_pnl_ms = std::chrono::duration<double, std::milli>(Clock::now() - jit_p0).count();
+        tavs_runtime_last_profile(rt, &jit_pnl_prof);
+
+        const auto jit_v0 = Clock::now();
+        if (tavs_call(rt, mod, "portfolio_return_volatility", vol_args, 1, TAVS_EXEC_NATIVE, &jit_vol) != TAVS_OK) {
+            std::cerr << "Native JIT vol error: " << tavs_runtime_last_error(rt) << "\n";
+            return 1;
+        }
+        jit_vol_ms = std::chrono::duration<double, std::milli>(Clock::now() - jit_v0).count();
     }
-    const double jit_vol_ms = std::chrono::duration<double, std::milli>(Clock::now() - jit_v0).count();
 
     char ref_buf[64], vm_buf[64], jit_buf[64];
     tavs_dec_format(ref_pnl, ref_buf, sizeof(ref_buf));
     tavs_dec_format(vm_pnl.as.dec_raw, vm_buf, sizeof(vm_buf));
-    tavs_dec_format(jit_pnl.as.dec_raw, jit_buf, sizeof(jit_buf));
+    if (has_native) {
+        tavs_dec_format(jit_pnl.as.dec_raw, jit_buf, sizeof(jit_buf));
+    }
 
-    const bool pnl_exact = (ref_pnl == vm_pnl.as.dec_raw) && (ref_pnl == jit_pnl.as.dec_raw);
+    const bool pnl_exact = (ref_pnl == vm_pnl.as.dec_raw) &&
+                           (!has_native || ref_pnl == jit_pnl.as.dec_raw);
     const bool vol_exact = (std::fabs(ref_vol - vm_vol.as.f64) < 1e-12) &&
-                           (std::fabs(ref_vol - jit_vol.as.f64) < 1e-12);
+                           (!has_native || std::fabs(ref_vol - jit_vol.as.f64) < 1e-12);
 
     std::cout << "Portfolio Net P&L (" << kPositions << " positions, 0 bytes copied):\n"
               << "  C++ reference:    $" << ref_buf << " (" << ref_pnl_ms << " ms)\n"
               << "  Tavs Bytecode VM: $" << vm_buf << " (" << vm_pnl_ms << " ms, "
               << "vm_allocs=" << vm_pnl_prof.vm_heap_allocations
-              << ", views=" << vm_pnl_prof.borrowed_views_bound << ")\n"
-              << "  Tavs Native JIT:  $" << jit_buf << " (" << jit_pnl_ms << " ms, "
-              << "vm_allocs=" << jit_pnl_prof.vm_heap_allocations
-              << ", views=" << jit_pnl_prof.borrowed_views_bound << ")\n"
-              << "  Parity check:     " << (pnl_exact ? "EXACT BIT-FOR-BIT MATCH" : "MISMATCH") << "\n\n";
+              << ", views=" << vm_pnl_prof.borrowed_views_bound << ")\n";
+    if (has_native) {
+        std::cout << "  Tavs Native JIT:  $" << jit_buf << " (" << jit_pnl_ms << " ms, "
+                  << "vm_allocs=" << jit_pnl_prof.vm_heap_allocations
+                  << ", views=" << jit_pnl_prof.borrowed_views_bound << ")\n";
+    } else {
+        std::cout << "  Tavs Native JIT:  (skipped: x86-64 JIT unavailable on this CPU)\n";
+    }
+    std::cout << "  Parity check:     " << (pnl_exact ? "EXACT BIT-FOR-BIT MATCH" : "MISMATCH") << "\n\n";
 
     std::cout << std::setprecision(10)
               << "Return Volatility (" << kPositions << " f64 returns, 0 bytes copied):\n"
               << "  C++ reference:    " << ref_vol << " (" << std::setprecision(3) << ref_vol_ms << " ms)\n"
               << "  Tavs Bytecode VM: " << std::setprecision(10) << vm_vol.as.f64
-              << " (" << std::setprecision(3) << vm_vol_ms << " ms)\n"
-              << "  Tavs Native JIT:  " << std::setprecision(10) << jit_vol.as.f64
-              << " (" << std::setprecision(3) << jit_vol_ms << " ms)\n"
-              << "  Parity check:     " << (vol_exact ? "EXACT MATCH" : "MISMATCH") << "\n";
+              << " (" << std::setprecision(3) << vm_vol_ms << " ms)\n";
+    if (has_native) {
+        std::cout << "  Tavs Native JIT:  " << std::setprecision(10) << jit_vol.as.f64
+                  << " (" << std::setprecision(3) << jit_vol_ms << " ms)\n";
+    }
+    std::cout << "  Parity check:     " << (vol_exact ? "EXACT MATCH" : "MISMATCH") << "\n";
 
     tavs_module_destroy(mod);
     tavs_runtime_destroy(rt);

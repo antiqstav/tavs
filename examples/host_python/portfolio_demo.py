@@ -135,22 +135,10 @@ def main() -> int:
             )
             vm_prof = rt.last_profile()
 
-            # Tavs Native x86-64 JIT
-            jit_pnl, jit_med, jit_min, jit_max = median_ms(
-                lambda: mod.call(
-                    "portfolio_net_pnl",
-                    [v_qty, v_entry, v_mark, fee_arg],
-                    mode=tavs.TAVS_EXEC_NATIVE,
-                ),
-                reps=15,
-            )
-            jit_prof = rt.last_profile()
-
-            # Exact parity check against Python Decimal (ROUND_HALF_EVEN)
+            # Tavs Native x86-64 JIT (when supported)
+            has_native = rt.native_supported()
             assert vm_pnl.to_decimal() == py_pnl, f"VM mismatch: {vm_pnl.to_decimal()} != {py_pnl}"
-            assert jit_pnl.to_decimal() == py_pnl, f"JIT mismatch: {jit_pnl.to_decimal()} != {py_pnl}"
             assert vm_prof.vm_heap_allocations == 0
-            assert jit_prof.vm_heap_allocations == 0
 
             print("1. portfolio_net_pnl (100,000 positions, fixed-point dec, Half-to-Even):")
             print(f"  Python Decimal:   ${py_pnl:,.4f} | median {py_med:.2f} ms")
@@ -158,14 +146,28 @@ def main() -> int:
                 f"  Tavs Bytecode VM: ${vm_pnl.to_decimal():,.4f} | median {vm_med:.2f} ms "
                 f"(min {vm_min:.2f}, max {vm_max:.2f}) | vm_allocs={vm_prof.vm_heap_allocations}"
             )
-            print(
-                f"  Tavs Native JIT:  ${jit_pnl.to_decimal():,.4f} | median {jit_med:.2f} ms "
-                f"(min {jit_min:.2f}, max {jit_max:.2f}) | vm_allocs={jit_prof.vm_heap_allocations}"
-            )
-            print(
-                f"  Speedup vs Python Decimal: {py_med / jit_med:.1f}x "
-                f"(Native JIT vs VM: {vm_med / jit_med:.1f}x)"
-            )
+            if has_native:
+                jit_pnl, jit_med, jit_min, jit_max = median_ms(
+                    lambda: mod.call(
+                        "portfolio_net_pnl",
+                        [v_qty, v_entry, v_mark, fee_arg],
+                        mode=tavs.TAVS_EXEC_NATIVE,
+                    ),
+                    reps=15,
+                )
+                jit_prof = rt.last_profile()
+                assert jit_pnl.to_decimal() == py_pnl, f"JIT mismatch: {jit_pnl.to_decimal()} != {py_pnl}"
+                assert jit_prof.vm_heap_allocations == 0
+                print(
+                    f"  Tavs Native JIT:  ${jit_pnl.to_decimal():,.4f} | median {jit_med:.2f} ms "
+                    f"(min {jit_min:.2f}, max {jit_max:.2f}) | vm_allocs={jit_prof.vm_heap_allocations}"
+                )
+                print(
+                    f"  Speedup vs Python Decimal: {py_med / jit_med:.1f}x "
+                    f"(Native JIT vs VM: {vm_med / jit_med:.1f}x)"
+                )
+            else:
+                print(f"  Tavs Native JIT:  (skipped: x86-64 JIT unavailable on this CPU; VM speedup vs Python: {py_med / vm_med:.1f}x)")
             print("  Decimal parity:   EXACT MATCH with Python decimal.Decimal(ROUND_HALF_EVEN)\n")
 
             # f64 volatility check
@@ -174,24 +176,24 @@ def main() -> int:
                 lambda: mod.call("portfolio_return_volatility", [v_ret], mode=tavs.TAVS_EXEC_VM),
                 reps=7,
             )
-            jit_vol, jit_v_med, _, _ = median_ms(
-                lambda: mod.call(
-                    "portfolio_return_volatility", [v_ret], mode=tavs.TAVS_EXEC_NATIVE
-                ),
-                reps=15,
-            )
-
             assert math.isclose(vm_vol, py_vol, rel_tol=1e-12, abs_tol=1e-12)
-            assert math.isclose(jit_vol, py_vol, rel_tol=1e-12, abs_tol=1e-12)
 
             print("2. portfolio_return_volatility (100,000 f64 returns):")
             print(f"  Python stdev:     {py_vol:.10f} | median {py_v_med:.2f} ms")
             print(f"  Tavs Bytecode VM: {vm_vol:.10f} | median {vm_v_med:.2f} ms")
-            print(f"  Tavs Native JIT:  {jit_vol:.10f} | median {jit_v_med:.2f} ms")
-            print(
-                f"  Speedup vs Python stdev:   {py_v_med / jit_v_med:.1f}x "
-                f"(Native JIT vs VM: {vm_v_med / jit_v_med:.1f}x)"
-            )
+            if has_native:
+                jit_vol, jit_v_med, _, _ = median_ms(
+                    lambda: mod.call(
+                        "portfolio_return_volatility", [v_ret], mode=tavs.TAVS_EXEC_NATIVE
+                    ),
+                    reps=15,
+                )
+                assert math.isclose(jit_vol, py_vol, rel_tol=1e-12, abs_tol=1e-12)
+                print(f"  Tavs Native JIT:  {jit_vol:.10f} | median {jit_v_med:.2f} ms")
+                print(
+                    f"  Speedup vs Python stdev:   {py_v_med / jit_v_med:.1f}x "
+                    f"(Native JIT vs VM: {vm_v_med / jit_v_med:.1f}x)"
+                )
             print("  f64 parity:       EXACT MATCH (rel_tol=1e-12)")
 
     return 0

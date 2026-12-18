@@ -57,7 +57,7 @@ public:
     }
 
     // Bit-exact comparison for f64 constants so -0.0 and +0.0 stay distinct in constant pools.
-    [[nodiscard]] friend bool operator==(const Constant& a, const Constant& b) noexcept {
+    friend bool operator==(const Constant& a, const Constant& b) noexcept {
         if (a.storage_.index() != b.storage_.index()) return false;
         if (a.is_f64()) {
             return std::bit_cast<std::uint64_t>(a.as_f64()) ==
