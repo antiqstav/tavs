@@ -6,7 +6,7 @@ if (POLICY CMP0141)
     set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "$<$<CONFIG:Debug,RelWithDebInfo>:Embedded>")
 endif()
 
-project(tavs VERSION 2.0.0 LANGUAGES CXX)
+project(tavs VERSION 3.0.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -35,6 +35,7 @@ add_library(tavs_core STATIC
     src/vm/value.cpp
     src/vm/vm.cpp
     src/vm/debugger.cpp
+    src/native/jit_x64.cpp
     src/frontend/lexer.cpp
     src/frontend/ast.cpp
     src/frontend/parser.cpp
@@ -47,6 +48,29 @@ target_include_directories(tavs_core
         ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 target_link_libraries(tavs_core PRIVATE tavs_warnings)
+set_target_properties(tavs_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+# Versioned C embedding ABI shared library (tavs_c.dll / libtavs_c.so).
+add_library(tavs_c SHARED
+    src/ffi/tavs_c.cpp
+)
+target_include_directories(tavs_c
+    PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+target_compile_definitions(tavs_c PRIVATE TAVS_C_BUILD_DLL)
+target_link_libraries(tavs_c PRIVATE tavs_core tavs_warnings)
+set_target_properties(tavs_c PROPERTIES
+    CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN ON
+)
+
+# C++ host financial embedding demonstration linking only the C ABI.
+add_executable(tavs_host_cpp
+    examples/host_cpp/portfolio_host.cpp
+)
+target_link_libraries(tavs_host_cpp PRIVATE tavs_c tavs_warnings)
+target_compile_definitions(tavs_host_cpp PRIVATE TAVS_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 
 # CLI executable: thin user-facing entry point over tavs_core.
 add_executable(tavs
@@ -54,12 +78,18 @@ add_executable(tavs
 )
 target_link_libraries(tavs PRIVATE tavs_core tavs_warnings)
 
-# Repeatable benchmark harness (run in Release builds).
+# Repeatable benchmark harnesses (run in Release builds).
 add_executable(tavs_bench
     benchmarks/bench_runner.cpp
 )
 target_link_libraries(tavs_bench PRIVATE tavs_core tavs_warnings)
 target_compile_definitions(tavs_bench PRIVATE TAVS_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+
+add_executable(tavs_finance_bench
+    benchmarks/finance_bench.cpp
+)
+target_link_libraries(tavs_finance_bench PRIVATE tavs_c tavs_core tavs_warnings)
+target_compile_definitions(tavs_finance_bench PRIVATE TAVS_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 
 # Unit, integration, differential, fuzz, GC, optimizer, and debugger tests registered with CTest.
 include(CTest)
@@ -96,4 +126,22 @@ if (BUILD_TESTING)
     add_executable(tavs_m8_tests tests/m8_extensions_tests.cpp)
     target_link_libraries(tavs_m8_tests PRIVATE tavs_core tavs_warnings)
     add_test(NAME tavs_m8_tests COMMAND tavs_m8_tests)
+
+    add_executable(tavs_financial_tests tests/financial_tests.cpp)
+    target_link_libraries(tavs_financial_tests PRIVATE tavs_core tavs_warnings)
+    target_compile_definitions(tavs_financial_tests PRIVATE TAVS_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+    add_test(NAME tavs_financial_tests COMMAND tavs_financial_tests)
+
+    add_executable(tavs_jit_and_ffi_tests tests/jit_and_ffi_tests.cpp)
+    target_link_libraries(tavs_jit_and_ffi_tests PRIVATE tavs_core tavs_c tavs_warnings)
+    target_compile_definitions(tavs_jit_and_ffi_tests PRIVATE TAVS_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+    add_test(NAME tavs_jit_and_ffi_tests COMMAND tavs_jit_and_ffi_tests)
+
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if (Python3_FOUND)
+        add_test(
+            NAME tavs_python_binding_tests
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_python_binding.py $<TARGET_FILE:tavs_c>
+        )
+    endif()
 endif()

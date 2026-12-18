@@ -163,6 +163,12 @@ std::string disassemble(const Module& module) {
         }
         header << ") -> " << type_name(fn.return_type)
                << " [locals: " << fn.chunk.local_count() << ']';
+        if (fn.is_exported) {
+            header << " [export]";
+        }
+        if (fn.is_noalloc) {
+            header << " [@noalloc]";
+        }
         if (i == module.entry_function) {
             header << " [entry]";
         }

@@ -202,6 +202,8 @@ private:
                 } else if constexpr (std::is_same_v<T, tavs::BoolLiteralExpr>) {
                     return OracleVal{e.value};
                 } else if constexpr (std::is_same_v<T, tavs::StringLiteralExpr> ||
+                                     std::is_same_v<T, tavs::DecLiteralExpr> ||
+                                     std::is_same_v<T, tavs::F64LiteralExpr> ||
                                      std::is_same_v<T, tavs::ArrayLiteralExpr> ||
                                      std::is_same_v<T, tavs::IndexExpr>) {
                     return {};

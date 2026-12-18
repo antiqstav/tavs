@@ -13,6 +13,14 @@ cmake-build-*/
 *.obj
 *.exe
 *.lib
+*.dll
+*.so
+*.dylib
+*.tbc
+
+# Python artifacts
+__pycache__/
+*.py[cod]
 
 # Editor / OS clutter
 .vscode/

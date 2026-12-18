@@ -33,6 +33,7 @@ void Heap::register_object(HeapObject* obj) {
     obj->next = head_;
     head_ = obj;
     ++stats_.total_allocations;
+    stats_.cumulative_bytes_allocated += obj->approx_bytes;
     ++stats_.live_objects;
     stats_.live_bytes += obj->approx_bytes;
     stats_.peak_live_bytes = std::max(stats_.peak_live_bytes, stats_.live_bytes);
@@ -57,6 +58,7 @@ void Heap::notify_array_growth(ObjArray* arr, std::size_t old_capacity) {
     if (new_capacity > old_capacity) {
         const std::size_t delta = (new_capacity - old_capacity) * sizeof(Value);
         arr->approx_bytes += delta;
+        stats_.cumulative_bytes_allocated += delta;
         stats_.live_bytes += delta;
         stats_.peak_live_bytes = std::max(stats_.peak_live_bytes, stats_.live_bytes);
     }

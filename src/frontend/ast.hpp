@@ -44,6 +44,16 @@ struct IntLiteralExpr {
     SourceSpan span{};
 };
 
+struct DecLiteralExpr {
+    std::string text; // Digits without trailing 'd', e.g. "12.34"
+    SourceSpan span{};
+};
+
+struct F64LiteralExpr {
+    std::string text; // Float lexeme, e.g. "3.14" or "1e-5"
+    SourceSpan span{};
+};
+
 struct BoolLiteralExpr {
     bool value = false;
     SourceSpan span{};
@@ -100,6 +110,8 @@ struct CallExpr {
 struct Expr {
     std::variant<
         IntLiteralExpr,
+        DecLiteralExpr,
+        F64LiteralExpr,
         BoolLiteralExpr,
         StringLiteralExpr,
         ArrayLiteralExpr,
@@ -203,11 +215,19 @@ struct FunctionDecl {
     std::vector<ParamDecl> params;
     Type return_type = Type::Unit();
     SourceSpan return_type_span{};
+    bool is_exported = false;
+    bool is_noalloc = false;
     StmtPtr body; // Always BlockStmt
     SourceSpan span{};
 };
 
+struct ImportDecl {
+    std::string path;
+    SourceSpan span{};
+};
+
 struct Program {
+    std::vector<ImportDecl> imports;
     std::vector<FunctionDecl> functions;
     std::vector<StmtPtr> statements;
 };
@@ -220,7 +240,6 @@ struct Program {
 [[nodiscard]] bool definitely_returns(const Stmt& stmt) noexcept;
 [[nodiscard]] bool definitely_exits_block(const Stmt& stmt) noexcept;
 
-// Compact S-expression string for structural AST assertions in tests.
 [[nodiscard]] std::string format_expr_sexpr(const Expr& expr);
 
 } // namespace tavs

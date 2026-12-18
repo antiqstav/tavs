@@ -137,7 +137,7 @@ void test_static_type_checking_rules() {
     }
 
     // Wrong types on arithmetic, negation, ordering, equality, and assignment
-    expect_check_error("print(true + 1);", tavs::ErrorCategory::Type, "'+' requires two int");
+    expect_check_error("print(true + 1);", tavs::ErrorCategory::Type, "'+' requires matching int, dec, f64, or string");
     expect_check_error("print(1 - false);", tavs::ErrorCategory::Type, "'-' requires two int");
     expect_check_error("print(-true);", tavs::ErrorCategory::Type, "unary '-' requires an int");
     expect_check_error("print(true < false);", tavs::ErrorCategory::Type, "'<' requires two int");

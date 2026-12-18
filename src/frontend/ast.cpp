@@ -105,6 +105,10 @@ std::string format_expr_sexpr(const Expr& expr) {
             using T = std::decay_t<decltype(n)>;
             if constexpr (std::is_same_v<T, IntLiteralExpr>) {
                 return n.digits;
+            } else if constexpr (std::is_same_v<T, DecLiteralExpr>) {
+                return n.text + "d";
+            } else if constexpr (std::is_same_v<T, F64LiteralExpr>) {
+                return n.text;
             } else if constexpr (std::is_same_v<T, BoolLiteralExpr>) {
                 return n.value ? "true" : "false";
             } else if constexpr (std::is_same_v<T, StringLiteralExpr>) {

@@ -1,1 +1,1 @@
-type_error.tavs:3:7: type error: '+' requires two int operands
+type_error.tavs:3:7: type error: '+' requires matching int, dec, f64, or string operands

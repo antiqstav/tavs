@@ -92,7 +92,7 @@ void test_malformed_tbc_files_rejected() {
         TAVS_EXPECT_TRUE(res.error->message.find("magic") != std::string::npos);
     }
 
-    // Unsupported major & minor versions (v2.0 is current; v1.0 and v3.0 must fail)
+    // Unsupported major & minor versions (v3.0 is current; v1.0, v2.0, and v4.0 must fail)
     {
         auto bad = valid;
         bad[4] = 1; // major = 1 (older incompatible format)
@@ -102,7 +102,14 @@ void test_malformed_tbc_files_rejected() {
     }
     {
         auto bad = valid;
-        bad[4] = 3; // major = 3
+        bad[4] = 2; // major = 2 (older incompatible format)
+        const auto res = tavs::deserialize_module(bad);
+        TAVS_EXPECT_TRUE(!res.ok());
+        TAVS_EXPECT_TRUE(res.error->message.find("version") != std::string::npos);
+    }
+    {
+        auto bad = valid;
+        bad[4] = 4; // major = 4
         const auto res = tavs::deserialize_module(bad);
         TAVS_EXPECT_TRUE(!res.ok());
         TAVS_EXPECT_TRUE(res.error->message.find("version") != std::string::npos);
@@ -134,12 +141,13 @@ void test_malformed_tbc_files_rejected() {
     }
 
     // Malicious huge function count (must reject before allocating!)
+    // Header(16) + compiler_version("3.0.0": 4+5=9) + dec_scale(4) + rmode(1) + dep_count(4) = 34
     {
         auto bad = valid;
-        bad[16] = 0xFF;
-        bad[17] = 0xFF;
-        bad[18] = 0xFF;
-        bad[19] = 0xFF;
+        bad[34] = 0xFF;
+        bad[35] = 0xFF;
+        bad[36] = 0xFF;
+        bad[37] = 0xFF;
         const auto res = tavs::deserialize_module(bad);
         TAVS_EXPECT_TRUE(!res.ok());
     }
@@ -160,10 +168,11 @@ void test_malformed_tbc_files_rejected() {
         const auto bc = tavs::compile_source(bsrc);
         const auto bser = tavs::serialize_module(*bc.module, tavs::SerializeOptions{false});
         auto bad = *bser.bytes;
-        // Header(16) + fn_count(4) + ret_type(2) + param(4) + local(4) + const_count(4) + tag(1) = offset 35
-        TAVS_EXPECT_EQ(bad[34], std::uint8_t{0x01}); // kConstTagBool
-        TAVS_EXPECT_EQ(bad[35], std::uint8_t{0x01}); // true
-        bad[35] = 0x02;                              // invalid bool byte
+        // Header(16) + metadata(18) + fn_count(4) + fn_flags(1) + ret_type(3) +
+        // param(4) + local(4) + const_count(4) = offset 54 -> tag(1) at 54, value at 55
+        TAVS_EXPECT_EQ(bad[54], std::uint8_t{0x01}); // kConstTagBool
+        TAVS_EXPECT_EQ(bad[55], std::uint8_t{0x01}); // true
+        bad[55] = 0x02;                              // invalid bool byte
         const auto res = tavs::deserialize_module(bad);
         TAVS_EXPECT_TRUE(!res.ok());
         TAVS_EXPECT_TRUE(res.error->message.find("bool") != std::string::npos);

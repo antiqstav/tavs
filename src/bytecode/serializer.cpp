@@ -14,10 +14,14 @@ constexpr std::uint8_t kBaseTagInt = 0x00;
 constexpr std::uint8_t kBaseTagBool = 0x01;
 constexpr std::uint8_t kBaseTagUnit = 0x02;
 constexpr std::uint8_t kBaseTagString = 0x03;
+constexpr std::uint8_t kBaseTagDec = 0x04;
+constexpr std::uint8_t kBaseTagF64 = 0x05;
 
 constexpr std::uint8_t kConstTagInt = 0x00;
 constexpr std::uint8_t kConstTagBool = 0x01;
 constexpr std::uint8_t kConstTagString = 0x02;
+constexpr std::uint8_t kConstTagDec = 0x03;
+constexpr std::uint8_t kConstTagF64 = 0x04;
 
 std::string sanitize_source_name(const std::string& raw) {
     if (raw.empty()) {
@@ -36,14 +40,21 @@ std::uint8_t encode_base_tag(BaseType b) noexcept {
         case BaseType::Bool:   return kBaseTagBool;
         case BaseType::Unit:   return kBaseTagUnit;
         case BaseType::String: return kBaseTagString;
+        case BaseType::Dec:    return kBaseTagDec;
+        case BaseType::F64:    return kBaseTagF64;
     }
     return 0xFF;
 }
 
 std::optional<Type> decode_type(std::uint8_t base_tag,
                                 std::uint8_t array_depth,
-                                bool allow_unit) noexcept {
+                                std::uint8_t is_view,
+                                bool allow_unit,
+                                bool allow_view) noexcept {
     if (array_depth > Type::kMaxArrayDepth) {
+        return std::nullopt;
+    }
+    if (is_view != 0u && is_view != 1u) {
         return std::nullopt;
     }
     BaseType base = BaseType::Int;
@@ -51,8 +62,10 @@ std::optional<Type> decode_type(std::uint8_t base_tag,
         case kBaseTagInt:    base = BaseType::Int; break;
         case kBaseTagBool:   base = BaseType::Bool; break;
         case kBaseTagString: base = BaseType::String; break;
+        case kBaseTagDec:    base = BaseType::Dec; break;
+        case kBaseTagF64:    base = BaseType::F64; break;
         case kBaseTagUnit:
-            if (!allow_unit || array_depth != 0) {
+            if (!allow_unit || array_depth != 0 || is_view != 0u) {
                 return std::nullopt;
             }
             base = BaseType::Unit;
@@ -60,7 +73,13 @@ std::optional<Type> decode_type(std::uint8_t base_tag,
         default:
             return std::nullopt;
     }
-    return Type{base, array_depth};
+    if (is_view == 1u) {
+        if (!allow_view || array_depth != 0 || !is_valid_view_element(base)) {
+            return std::nullopt;
+        }
+        return Type::ViewOf(base);
+    }
+    return Type{base, array_depth, false};
 }
 
 class ByteWriter {
@@ -79,16 +98,24 @@ public:
         bytes_.push_back(static_cast<std::uint8_t>((v >> 24u) & 0xFFu));
     }
 
-    void write_i64(std::int64_t v) {
-        const auto bits = std::bit_cast<std::uint64_t>(v);
+    void write_u64(std::uint64_t bits) {
         for (unsigned shift = 0; shift < 64; shift += 8) {
             bytes_.push_back(static_cast<std::uint8_t>((bits >> shift) & 0xFFu));
         }
     }
 
+    void write_i64(std::int64_t v) {
+        write_u64(std::bit_cast<std::uint64_t>(v));
+    }
+
+    void write_f64(double v) {
+        write_u64(std::bit_cast<std::uint64_t>(v));
+    }
+
     void write_type(Type t) {
         write_u8(encode_base_tag(t.base));
         write_u8(t.array_depth);
+        write_u8(t.is_borrowed_view ? 1u : 0u);
     }
 
     void write_bytes(const std::uint8_t* data, std::size_t len) {
@@ -137,22 +164,35 @@ public:
         return b0 | (b1 << 8u) | (b2 << 16u) | (b3 << 24u);
     }
 
-    [[nodiscard]] std::optional<std::int64_t> read_i64() noexcept {
+    [[nodiscard]] std::optional<std::uint64_t> read_u64() noexcept {
         if (!has(8)) return std::nullopt;
         std::uint64_t bits = 0;
         for (unsigned shift = 0; shift < 64; shift += 8) {
             bits |= static_cast<std::uint64_t>(bytes_[pos_++]) << shift;
         }
-        return std::bit_cast<std::int64_t>(bits);
+        return bits;
     }
 
-    [[nodiscard]] std::optional<Type> read_type(bool allow_unit) noexcept {
+    [[nodiscard]] std::optional<std::int64_t> read_i64() noexcept {
+        const auto bits = read_u64();
+        if (!bits.has_value()) return std::nullopt;
+        return std::bit_cast<std::int64_t>(*bits);
+    }
+
+    [[nodiscard]] std::optional<double> read_f64() noexcept {
+        const auto bits = read_u64();
+        if (!bits.has_value()) return std::nullopt;
+        return std::bit_cast<double>(*bits);
+    }
+
+    [[nodiscard]] std::optional<Type> read_type(bool allow_unit, bool allow_view) noexcept {
         const auto base_tag = read_u8();
         const auto depth = read_u8();
-        if (!base_tag.has_value() || !depth.has_value()) {
+        const auto is_view = read_u8();
+        if (!base_tag.has_value() || !depth.has_value() || !is_view.has_value()) {
             return std::nullopt;
         }
-        return decode_type(*base_tag, *depth, allow_unit);
+        return decode_type(*base_tag, *depth, *is_view, allow_unit, allow_view);
     }
 
     [[nodiscard]] std::optional<std::vector<std::uint8_t>> read_bytes(std::size_t count) {
@@ -212,6 +252,31 @@ SerializeResult serialize_module(const Module& module, SerializeOptions options)
     w.write_u16(module.entry_function);
     w.write_u16(0); // reserved
 
+    // Module reproducibility & numeric contract metadata (v3.0)
+    if (module.metadata.compiler_version.size() > tbc::kMaxCompilerVersionBytes) {
+        return fail_encode("compiler_version metadata exceeds maximum length");
+    }
+    if (module.metadata.dec_scale != static_cast<std::uint32_t>(kDecScale)) {
+        return fail_encode("unsupported decimal scale in module metadata");
+    }
+    if (module.metadata.rounding_mode != RoundingMode::HalfEven) {
+        return fail_encode("unsupported rounding mode in module metadata");
+    }
+    if (module.metadata.dependencies.size() > tbc::kMaxDependencies) {
+        return fail_encode("module dependency list exceeds maximum count");
+    }
+    w.write_string(module.metadata.compiler_version);
+    w.write_u32(module.metadata.dec_scale);
+    w.write_u8(static_cast<std::uint8_t>(module.metadata.rounding_mode));
+    w.write_u32(static_cast<std::uint32_t>(module.metadata.dependencies.size()));
+    for (const std::string& dep : module.metadata.dependencies) {
+        const std::string clean_dep = sanitize_source_name(dep);
+        if (clean_dep.size() > tbc::kMaxDependencyPathBytes) {
+            return fail_encode("module dependency path exceeds maximum length");
+        }
+        w.write_string(clean_dep);
+    }
+
     // Functions
     w.write_u32(static_cast<std::uint32_t>(module.functions.size()));
     for (const Function& fn : module.functions) {
@@ -222,11 +287,25 @@ SerializeResult serialize_module(const Module& module, SerializeOptions options)
             fn.local_types.size() > Chunk::kMaxLocals) {
             return fail_encode("invalid function parameter/local slot counts");
         }
+        if (fn.return_type.is_view()) {
+            return fail_encode("function return type cannot be a borrowed view");
+        }
         if (fn.chunk.constants().size() > Chunk::kMaxConstants) {
             return fail_encode("function constant count exceeds limit");
         }
         if (fn.chunk.code().empty() || fn.chunk.code().size() > tbc::kMaxCodeBytes) {
             return fail_encode("function bytecode size out of valid range");
+        }
+
+        std::uint8_t fn_flags = 0u;
+        if (fn.is_exported) fn_flags |= tbc::kFnFlagExported;
+        if (fn.is_noalloc)  fn_flags |= tbc::kFnFlagNoAlloc;
+        w.write_u8(fn_flags);
+        if (fn.is_exported) {
+            if (fn.name.empty() || fn.name.size() > tbc::kMaxFunctionNameBytes) {
+                return fail_encode("exported function name is empty or exceeds limit");
+            }
+            w.write_string(fn.name);
         }
 
         w.write_type(fn.return_type);
@@ -253,6 +332,12 @@ SerializeResult serialize_module(const Module& module, SerializeOptions options)
                 }
                 w.write_u8(kConstTagString);
                 w.write_string(c.as_string());
+            } else if (c.is_dec()) {
+                w.write_u8(kConstTagDec);
+                w.write_i64(c.as_dec_raw());
+            } else if (c.is_f64()) {
+                w.write_u8(kConstTagF64);
+                w.write_f64(c.as_f64());
             } else {
                 return fail_encode("unsupported constant value kind");
             }
@@ -326,7 +411,7 @@ DeserializeResult deserialize_module(const std::vector<std::uint8_t>& bytes) {
         return fail_decode(
             "unsupported .tbc format version " +
                 std::to_string(major.value_or(0)) + "." + std::to_string(minor.value_or(0)) +
-                " (expected 2.0)",
+                " (expected 3.0)",
             4);
     }
 
@@ -343,6 +428,46 @@ DeserializeResult deserialize_module(const std::vector<std::uint8_t>& bytes) {
         return fail_decode("non-zero reserved header field", 14);
     }
 
+    // Module metadata section (v3.0)
+    Module mod;
+    const std::size_t ver_pos = r.pos();
+    auto comp_ver = r.read_string(tbc::kMaxCompilerVersionBytes);
+    if (!comp_ver.has_value()) {
+        return fail_decode("invalid or truncated compiler_version metadata", ver_pos);
+    }
+    const std::size_t scale_pos = r.pos();
+    const auto dec_scale = r.read_u32();
+    const auto rmode = r.read_u8();
+    const auto dep_count = r.read_u32();
+    if (!dec_scale.has_value() || !rmode.has_value() || !dep_count.has_value()) {
+        return fail_decode("truncated module numeric metadata", scale_pos);
+    }
+    if (*dec_scale != static_cast<std::uint32_t>(kDecScale)) {
+        return fail_decode(
+            "incompatible decimal scale " + std::to_string(*dec_scale) + " (expected 10000)",
+            scale_pos);
+    }
+    if (*rmode != static_cast<std::uint8_t>(RoundingMode::HalfEven)) {
+        return fail_decode(
+            "incompatible rounding mode tag " + std::to_string(*rmode) + " (expected 1=HalfEven)",
+            scale_pos + 4);
+    }
+    if (*dep_count > tbc::kMaxDependencies || !r.has(static_cast<std::size_t>(*dep_count) * 4u)) {
+        return fail_decode("module dependency count out of bounds or exceeds remaining bytes", r.pos());
+    }
+    mod.metadata.compiler_version = std::move(*comp_ver);
+    mod.metadata.dec_scale = *dec_scale;
+    mod.metadata.rounding_mode = RoundingMode::HalfEven;
+    mod.metadata.dependencies.reserve(*dep_count);
+    for (std::uint32_t di = 0; di < *dep_count; ++di) {
+        const std::size_t dp = r.pos();
+        auto dep = r.read_string(tbc::kMaxDependencyPathBytes);
+        if (!dep.has_value()) {
+            return fail_decode("invalid or truncated module dependency path", dp);
+        }
+        mod.metadata.dependencies.push_back(std::move(*dep));
+    }
+
     const std::size_t fn_count_pos = r.pos();
     const auto fn_count = r.read_u32();
     if (!fn_count.has_value()) {
@@ -355,12 +480,11 @@ DeserializeResult deserialize_module(const std::vector<std::uint8_t>& bytes) {
         return fail_decode("entry function index out of bounds", 12);
     }
 
-    // Each function requires at least 19 bytes (2-byte ret type + 4 u32 counts + 1 code byte).
-    if (!r.has(static_cast<std::size_t>(*fn_count) * 19u)) {
+    // Each function requires at least 21 bytes (1 flag + 3-byte ret type + 4 u32 counts + 1 code byte).
+    if (!r.has(static_cast<std::size_t>(*fn_count) * 21u)) {
         return fail_decode("claimed function count exceeds remaining file bytes", fn_count_pos);
     }
 
-    Module mod;
     mod.entry_function = *entry_fn;
     mod.functions.reserve(*fn_count);
 
@@ -368,8 +492,27 @@ DeserializeResult deserialize_module(const std::vector<std::uint8_t>& bytes) {
         Function fn;
         fn.name = (fi == *entry_fn) ? "<entry>" : ("fn_" + std::to_string(fi));
 
+        const std::size_t fl_pos = r.pos();
+        const auto fn_flags = r.read_u8();
+        if (!fn_flags.has_value()) {
+            return fail_decode("truncated function flags", fl_pos);
+        }
+        if ((*fn_flags & ~tbc::kKnownFnFlagsMask) != 0u) {
+            return fail_decode("unknown function flag bits", fl_pos);
+        }
+        fn.is_exported = (*fn_flags & tbc::kFnFlagExported) != 0u;
+        fn.is_noalloc = (*fn_flags & tbc::kFnFlagNoAlloc) != 0u;
+        if (fn.is_exported) {
+            const std::size_t exp_pos = r.pos();
+            auto exp_name = r.read_string(tbc::kMaxFunctionNameBytes);
+            if (!exp_name.has_value() || exp_name->empty()) {
+                return fail_decode("invalid or empty exported function name", exp_pos);
+            }
+            fn.name = std::move(*exp_name);
+        }
+
         const std::size_t ret_pos = r.pos();
-        const auto ret_type = r.read_type(/*allow_unit=*/true);
+        const auto ret_type = r.read_type(/*allow_unit=*/true, /*allow_view=*/false);
         if (!ret_type.has_value()) {
             return fail_decode("invalid or truncated function return type", ret_pos);
         }
@@ -384,7 +527,7 @@ DeserializeResult deserialize_module(const std::vector<std::uint8_t>& bytes) {
         if (*local_count > Chunk::kMaxLocals || *param_count > *local_count) {
             return fail_decode("invalid parameter/local slot counts", counts_pos);
         }
-        if (!r.has(static_cast<std::size_t>(*local_count) * 2u)) {
+        if (!r.has(static_cast<std::size_t>(*local_count) * 3u)) {
             return fail_decode("local type table exceeds remaining bytes", r.pos());
         }
 
@@ -392,7 +535,7 @@ DeserializeResult deserialize_module(const std::vector<std::uint8_t>& bytes) {
         fn.param_types.reserve(*param_count);
         for (std::uint32_t li = 0; li < *local_count; ++li) {
             const std::size_t lt_pos = r.pos();
-            const auto lt = r.read_type(/*allow_unit=*/false);
+            const auto lt = r.read_type(/*allow_unit=*/false, /*allow_view=*/true);
             if (!lt.has_value()) {
                 return fail_decode("invalid local/parameter type tag", lt_pos);
             }
@@ -444,6 +587,18 @@ DeserializeResult deserialize_module(const std::vector<std::uint8_t>& bytes) {
                     return fail_decode("invalid or truncated string constant", spos);
                 }
                 constants.push_back(Constant::from_string(std::move(*str)));
+            } else if (*tag == kConstTagDec) {
+                const auto raw = r.read_i64();
+                if (!raw.has_value()) {
+                    return fail_decode("truncated dec constant", r.pos());
+                }
+                constants.push_back(Constant::from_dec(*raw));
+            } else if (*tag == kConstTagF64) {
+                const auto fval = r.read_f64();
+                if (!fval.has_value()) {
+                    return fail_decode("truncated f64 constant", r.pos());
+                }
+                constants.push_back(Constant::from_f64(*fval));
             } else {
                 return fail_decode("unknown constant type tag", tag_pos);
             }
@@ -482,6 +637,9 @@ DeserializeResult deserialize_module(const std::vector<std::uint8_t>& bytes) {
                 return fail_decode("invalid or truncated debug function name", name_pos);
             }
             if (!fn_name->empty()) {
+                if (fn.is_exported && *fn_name != fn.name) {
+                    return fail_decode("debug function name disagrees with export name", name_pos);
+                }
                 fn.name = std::move(*fn_name);
             }
 

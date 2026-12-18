@@ -16,7 +16,15 @@ public:
         ParseResult result;
         while (!check(TokenKind::Eof) && errors_.size() < options_.max_errors) {
             const std::size_t before = current_;
-            if (check(TokenKind::KwFn)) {
+            if (check(TokenKind::KwImport)) {
+                auto imp = parse_import_decl();
+                if (imp.has_value()) {
+                    result.program.imports.push_back(std::move(*imp));
+                } else {
+                    synchronize_top_level(before);
+                }
+            } else if (check(TokenKind::KwFn) || check(TokenKind::KwExport) ||
+                       check(TokenKind::AttrNoAlloc)) {
                 auto fn = parse_function_decl();
                 if (fn.has_value()) {
                     result.program.functions.push_back(std::move(*fn));
@@ -113,6 +121,9 @@ private:
     static bool is_stmt_starter(TokenKind kind) noexcept {
         switch (kind) {
             case TokenKind::KwFn:
+            case TokenKind::KwExport:
+            case TokenKind::KwImport:
+            case TokenKind::AttrNoAlloc:
             case TokenKind::KwLet:
             case TokenKind::KwPrint:
             case TokenKind::KwReturn:
@@ -164,6 +175,38 @@ private:
 
     std::optional<Type> parse_type_annotation(SourceSpan& out_span) {
         const Token& tok = peek();
+        if (tok.kind == TokenKind::KwView) {
+            const Token& vkw = advance();
+            if (!expect(TokenKind::Less, "expected '<' after 'view'")) {
+                return std::nullopt;
+            }
+            const Token& elem_tok = peek();
+            BaseType elem_base = BaseType::Int;
+            if (elem_tok.kind == TokenKind::KwInt) {
+                (void)advance();
+                elem_base = BaseType::Int;
+            } else if (elem_tok.kind == TokenKind::KwDec) {
+                (void)advance();
+                elem_base = BaseType::Dec;
+            } else if (elem_tok.kind == TokenKind::KwF64) {
+                (void)advance();
+                elem_base = BaseType::F64;
+            } else {
+                fail(elem_tok.span, "borrowed 'view<T>' only supports numeric element types 'int', 'dec', or 'f64'");
+                return std::nullopt;
+            }
+            const Token* gt = expect(TokenKind::Greater, "expected '>' after view element type");
+            if (!gt) {
+                return std::nullopt;
+            }
+            out_span = merge_spans(vkw.span, gt->span);
+            if (check(TokenKind::LBracket)) {
+                fail(peek().span, "arrays of borrowed views are not supported");
+                return std::nullopt;
+            }
+            return Type::ViewOf(elem_base);
+        }
+
         Type t;
         if (tok.kind == TokenKind::KwInt) {
             (void)advance();
@@ -174,11 +217,17 @@ private:
         } else if (tok.kind == TokenKind::KwString) {
             (void)advance();
             t = Type::String();
+        } else if (tok.kind == TokenKind::KwDec) {
+            (void)advance();
+            t = Type::Dec();
+        } else if (tok.kind == TokenKind::KwF64) {
+            (void)advance();
+            t = Type::F64();
         } else if (tok.kind == TokenKind::KwUnit) {
             (void)advance();
             t = Type::Unit();
         } else {
-            fail(tok.span, "expected type ('int', 'bool', 'string', or 'unit'), found " +
+            fail(tok.span, "expected type ('int', 'bool', 'string', 'dec', 'f64', 'view<T>', or 'unit'), found " +
                                std::string(token_kind_name(tok.kind)));
             return std::nullopt;
         }
@@ -204,9 +253,39 @@ private:
         return t;
     }
 
-    // function_decl := "fn" IDENT "(" parameters? ")" "->" return_type block
-    std::optional<FunctionDecl> parse_function_decl() {
+    // import_decl := "import" STRING ";"
+    std::optional<ImportDecl> parse_import_decl() {
         const Token& kw = advance();
+        const Token* path = expect(TokenKind::StringLiteral, "expected string file path after 'import'");
+        if (!path) {
+            return std::nullopt;
+        }
+        const Token* semi = expect(TokenKind::Semicolon, "expected ';' after import declaration");
+        if (!semi) {
+            return std::nullopt;
+        }
+        return ImportDecl{path->lexeme, merge_spans(kw.span, semi->span)};
+    }
+
+    // function_decl := ("export" | "@noalloc")* "fn" IDENT "(" parameters? ")" "->" return_type block
+    std::optional<FunctionDecl> parse_function_decl() {
+        const SourceSpan start_span = peek().span;
+        bool is_exported = false;
+        bool is_noalloc = false;
+        while (check(TokenKind::KwExport) || check(TokenKind::AttrNoAlloc)) {
+            if (check(TokenKind::KwExport)) {
+                (void)advance();
+                is_exported = true;
+            } else {
+                (void)advance();
+                is_noalloc = true;
+            }
+        }
+
+        const Token* fn_kw = expect(TokenKind::KwFn, "expected 'fn' after function modifiers");
+        if (!fn_kw) {
+            return std::nullopt;
+        }
         const Token* name = expect(TokenKind::Identifier, "expected function name after 'fn'");
         if (!name) {
             return std::nullopt;
@@ -266,21 +345,24 @@ private:
             return std::nullopt;
         }
 
-        const SourceSpan full_span = merge_spans(kw.span, stmt_span(*body));
+        const SourceSpan full_span = merge_spans(start_span, stmt_span(*body));
         return FunctionDecl{
             name->lexeme,
             name->span,
             std::move(params),
             *ret_type,
             ret_span,
+            is_exported,
+            is_noalloc,
             std::move(body),
             full_span,
         };
     }
 
     StmtPtr parse_statement() {
-        if (check(TokenKind::KwFn)) {
-            fail(peek().span, "function declarations are only allowed at file scope");
+        if (check(TokenKind::KwFn) || check(TokenKind::KwExport) ||
+            check(TokenKind::AttrNoAlloc) || check(TokenKind::KwImport)) {
+            fail(peek().span, "function and import declarations are only allowed at file scope");
             return nullptr;
         }
         if (check(TokenKind::KwLet)) {
@@ -717,6 +799,16 @@ private:
         if (check(TokenKind::Integer)) {
             const Token& tok = advance();
             return std::make_unique<Expr>(Expr{IntLiteralExpr{tok.lexeme, tok.span}});
+        }
+
+        if (check(TokenKind::DecimalLiteral)) {
+            const Token& tok = advance();
+            return std::make_unique<Expr>(Expr{DecLiteralExpr{tok.lexeme, tok.span}});
+        }
+
+        if (check(TokenKind::FloatLiteral)) {
+            const Token& tok = advance();
+            return std::make_unique<Expr>(Expr{F64LiteralExpr{tok.lexeme, tok.span}});
         }
 
         if (check(TokenKind::StringLiteral)) {

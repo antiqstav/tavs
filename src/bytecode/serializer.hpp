@@ -13,17 +13,24 @@ namespace tavs {
 
 namespace tbc {
 inline constexpr std::uint8_t kMagic[4] = {'T', 'B', 'C', '\0'};
-inline constexpr std::uint16_t kVersionMajor = 2;
+inline constexpr std::uint16_t kVersionMajor = 3;
 inline constexpr std::uint16_t kVersionMinor = 0;
 
 inline constexpr std::uint32_t kFlagHasDebugInfo = 0x00000001u;
 inline constexpr std::uint32_t kKnownFlagsMask = kFlagHasDebugInfo;
+
+inline constexpr std::uint8_t kFnFlagExported = 0x01u;
+inline constexpr std::uint8_t kFnFlagNoAlloc  = 0x02u;
+inline constexpr std::uint8_t kKnownFnFlagsMask = kFnFlagExported | kFnFlagNoAlloc;
 
 inline constexpr std::size_t kMaxFileBytes = 32u * 1024u * 1024u;           // 32 MiB
 inline constexpr std::size_t kMaxCodeBytes = 16u * 1024u * 1024u;           // 16 MiB per function
 inline constexpr std::size_t kMaxStringConstantBytes = 4u * 1024u * 1024u;  // 4 MiB per string literal
 inline constexpr std::size_t kMaxFunctionNameBytes = 1024u;
 inline constexpr std::size_t kMaxSourceNameBytes = 4096u;
+inline constexpr std::size_t kMaxCompilerVersionBytes = 64u;
+inline constexpr std::size_t kMaxDependencies = 1024u;
+inline constexpr std::size_t kMaxDependencyPathBytes = 4096u;
 } // namespace tbc
 
 struct SerializeOptions {

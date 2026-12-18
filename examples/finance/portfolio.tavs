@@ -1,0 +1,69 @@
+// Multi-asset portfolio valuation, net P&L with explicit Banker's Rounding fees,
+// and IEEE-754 f64 return volatility — all @noalloc over zero-copy host views.
+
+import "math_helpers.tavs";
+
+export @noalloc fn portfolio_net_pnl(
+    qty: view<int>,
+    entry: view<dec>,
+    mark: view<dec>,
+    fee_rate: dec
+) -> dec {
+    let n = len(qty);
+    let i = 0;
+    let total = 0.0000d;
+    while i < n {
+        let q = dec_from_int(qty[i]);
+        let gross = q * (mark[i] - entry[i]);
+        let abs_notional = dec_abs(q * mark[i]);
+        let fee = calc_fee(abs_notional, fee_rate);
+        total = total + gross - fee;
+        i = i + 1;
+    }
+    return total;
+}
+
+export @noalloc fn portfolio_return_volatility(returns: view<f64>) -> f64 {
+    let n = len(returns);
+    if n < 2 {
+        return 0.0;
+    }
+    let i = 0;
+    let sum = 0.0;
+    while i < n {
+        sum = sum + returns[i];
+        i = i + 1;
+    }
+    let mean = sum / int_to_f64(n);
+
+    i = 0;
+    let sq_diff = 0.0;
+    while i < n {
+        let d = returns[i] - mean;
+        sq_diff = sq_diff + d * d;
+        i = i + 1;
+    }
+    return f64_sqrt(sq_diff / int_to_f64(n - 1));
+}
+
+export @noalloc fn portfolio_vwap_f64(qty: view<int>, prices: view<f64>) -> f64 {
+    let n = len(qty);
+    let i = 0;
+    let pv = 0.0;
+    let total_vol = 0.0;
+    while i < n {
+        let q = qty[i];
+        let aq = q;
+        if aq < 0 {
+            aq = -aq;
+        }
+        let fq = int_to_f64(aq);
+        pv = pv + fq * prices[i];
+        total_vol = total_vol + fq;
+        i = i + 1;
+    }
+    if total_vol == 0.0 {
+        return 0.0;
+    }
+    return pv / total_vol;
+}

@@ -45,6 +45,7 @@ struct ObjArray final : HeapObject {
 
 struct GcStats {
     std::uint64_t total_allocations = 0;
+    std::uint64_t cumulative_bytes_allocated = 0;
     std::uint64_t total_collections = 0;
     std::size_t live_objects = 0;
     std::size_t live_bytes = 0;

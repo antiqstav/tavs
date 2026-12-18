@@ -40,7 +40,12 @@ TokenKind classify_word(std::string_view word) noexcept {
     if (word == "int")      return TokenKind::KwInt;
     if (word == "bool")     return TokenKind::KwBool;
     if (word == "string")   return TokenKind::KwString;
+    if (word == "dec")      return TokenKind::KwDec;
+    if (word == "f64")      return TokenKind::KwF64;
+    if (word == "view")     return TokenKind::KwView;
     if (word == "unit")     return TokenKind::KwUnit;
+    if (word == "export")   return TokenKind::KwExport;
+    if (word == "import")   return TokenKind::KwImport;
     return TokenKind::Identifier;
 }
 
@@ -97,6 +102,18 @@ LexResult lex(const SourceFile& source) {
             continue;
         }
 
+        // Function attribute '@noalloc' (bare '@' remains a lexical error)
+        if (ch == '@' && pos + 8 <= n && text.compare(pos, 8, "@noalloc") == 0 &&
+            (pos + 8 == n || !is_ident_continue(text[pos + 8]))) {
+            result.tokens.push_back(Token{
+                TokenKind::AttrNoAlloc,
+                "@noalloc",
+                SourceSpan{pos, 8},
+            });
+            pos += 8;
+            continue;
+        }
+
         // String literals with standard escapes (\n, \r, \t, \\, \")
         if (ch == '"') {
             const std::size_t start = pos++;
@@ -149,14 +166,53 @@ LexResult lex(const SourceFile& source) {
             continue;
         }
 
-        // Decimal integer literals
+        // Numeric literals: int (`123`), dec (`12.34d` / `100d`), f64 (`12.34` / `1e-5`)
         if (is_ascii_digit(ch)) {
             const std::size_t start = pos;
             while (pos < n && is_ascii_digit(text[pos])) {
                 ++pos;
             }
+            bool has_dot = false;
+            if (pos + 1 < n && text[pos] == '.' && is_ascii_digit(text[pos + 1])) {
+                has_dot = true;
+                ++pos;
+                while (pos < n && is_ascii_digit(text[pos])) {
+                    ++pos;
+                }
+            }
+
+            // Decimal literal suffix 'd' (cannot combine with exponent)
+            if (pos < n && text[pos] == 'd' &&
+                (pos + 1 == n || !is_ident_continue(text[pos + 1]))) {
+                const std::size_t digits_len = pos - start;
+                ++pos; // consume 'd'
+                result.tokens.push_back(Token{
+                    TokenKind::DecimalLiteral,
+                    text.substr(start, digits_len),
+                    SourceSpan{start, pos - start},
+                });
+                continue;
+            }
+
+            bool has_exp = false;
+            if (pos < n && (text[pos] == 'e' || text[pos] == 'E')) {
+                std::size_t exp_pos = pos + 1;
+                if (exp_pos < n && (text[exp_pos] == '+' || text[exp_pos] == '-')) {
+                    ++exp_pos;
+                }
+                if (exp_pos < n && is_ascii_digit(text[exp_pos])) {
+                    has_exp = true;
+                    pos = exp_pos;
+                    while (pos < n && is_ascii_digit(text[pos])) {
+                        ++pos;
+                    }
+                }
+            }
+
+            const TokenKind num_kind =
+                (has_dot || has_exp) ? TokenKind::FloatLiteral : TokenKind::Integer;
             result.tokens.push_back(Token{
-                TokenKind::Integer,
+                num_kind,
                 text.substr(start, pos - start),
                 SourceSpan{start, pos - start},
             });
@@ -183,7 +239,6 @@ LexResult lex(const SourceFile& source) {
         const bool has_next = (pos + 1 < n);
         const char next = has_next ? text[pos + 1] : '\0';
 
-        // Two-character operators
         if (ch == '=' && next == '=') {
             pos += 2;
             result.tokens.push_back(Token{TokenKind::EqualEqual, "==", SourceSpan{start, 2}});

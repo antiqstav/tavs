@@ -88,8 +88,13 @@ Status verify_function(const Module& module, std::size_t fn_index) {
     if (fn.param_types.size() > fn.local_types.size()) {
         return fail_v(fn, 0, "parameter count exceeds local slot count");
     }
+    if (fn.return_type.is_view() || fn.return_type.array_depth > Type::kMaxArrayDepth) {
+        return fail_v(fn, 0, "invalid function return type (borrowed views cannot be returned)");
+    }
     for (std::size_t i = 0; i < fn.local_types.size(); ++i) {
-        if (fn.local_types[i].is_unit() || fn.local_types[i].array_depth > Type::kMaxArrayDepth) {
+        const Type lt = fn.local_types[i];
+        if (lt.is_unit() || lt.array_depth > Type::kMaxArrayDepth ||
+            (lt.is_view() && (lt.array_depth != 0 || !is_valid_view_element(lt.base)))) {
             return fail_v(fn, 0, "invalid local slot type at slot " + std::to_string(i));
         }
         if (i < fn.param_types.size() && fn.param_types[i] != fn.local_types[i]) {
@@ -97,6 +102,9 @@ Status verify_function(const Module& module, std::size_t fn_index) {
         }
     }
     if (is_entry) {
+        if (fn.is_exported) {
+            return fail_v(fn, 0, "entry function cannot be marked export");
+        }
         if (!fn.param_types.empty()) {
             return fail_v(fn, 0, "entry function cannot declare parameters");
         }
@@ -133,6 +141,20 @@ Status verify_function(const Module& module, std::size_t fn_index) {
                 if (!idx.has_value() || *idx >= constants.size()) {
                     return fail_v(fn, off, "constant index out of bounds");
                 }
+                if (fn.is_noalloc && constants[*idx].is_string()) {
+                    return fail_v(fn, off, "string constant allocates on VM heap inside @noalloc function");
+                }
+                break;
+            }
+            case OpCode::CONCAT:
+            case OpCode::NEW_ARRAY:
+            case OpCode::ARRAY_PUSH: {
+                if (fn.is_noalloc) {
+                    return fail_v(
+                        fn,
+                        off,
+                        std::string(opcode_name(*op)) + " is forbidden inside @noalloc function");
+                }
                 break;
             }
             case OpCode::LOAD_LOCAL:
@@ -150,6 +172,13 @@ Status verify_function(const Module& module, std::size_t fn_index) {
                 }
                 if (*target_fn == module.entry_function) {
                     return fail_v(fn, off, "CALL cannot target the entry function");
+                }
+                if (fn.is_noalloc && !module.functions[*target_fn].is_noalloc) {
+                    return fail_v(
+                        fn,
+                        off,
+                        "@noalloc function cannot call non-@noalloc function '" +
+                            module.functions[*target_fn].name + "'");
                 }
                 break;
             }
@@ -353,7 +382,7 @@ Status verify_function(const Module& module, std::size_t fn_index) {
                         }
                         if (const Status s = push_vt(VerifyType::empty_array(elem_t.min_depth + 1)); !s.ok()) return s;
                     } else {
-                        if (elem_t.concrete.is_unit() ||
+                        if (elem_t.concrete.is_unit() || elem_t.concrete.is_view() ||
                             elem_t.concrete.array_depth >= Type::kMaxArrayDepth) {
                             return fail_v(fn, pc, "invalid element type in NEW_ARRAY");
                         }
@@ -443,11 +472,137 @@ Status verify_function(const Module& module, std::size_t fn_index) {
                 const VerifyType target = st.stack.back();
                 st.stack.pop_back();
                 const bool ok = target.is_empty_array || target.concrete.is_string() ||
-                                target.concrete.is_array();
+                                target.concrete.is_array() || target.concrete.is_view();
                 if (!ok) {
-                    return fail_v(fn, pc, "LEN requires a string or array operand");
+                    return fail_v(fn, pc, "LEN requires a string, array, or view operand");
                 }
                 if (const Status s = push_vt(VerifyType::from_type(Type::Int())); !s.ok()) return s;
+                if (const Status e = enqueue_edge(pc, next_pc, st); !e.ok()) return e;
+                break;
+            }
+
+            case OpCode::VIEW_GET: {
+                if (const Status s = pop_expect(Type::Int(), "VIEW_GET index"); !s.ok()) return s;
+                if (st.stack.empty()) {
+                    return fail_v(fn, pc, "operand stack underflow in VIEW_GET");
+                }
+                const VerifyType view_t = st.stack.back();
+                st.stack.pop_back();
+                if (view_t.is_empty_array || !view_t.concrete.is_view()) {
+                    return fail_v(fn, pc, "VIEW_GET requires a borrowed view<T> operand");
+                }
+                if (const Status s = push_vt(VerifyType::from_type(view_t.concrete.element_type())); !s.ok()) {
+                    return s;
+                }
+                if (const Status e = enqueue_edge(pc, next_pc, st); !e.ok()) return e;
+                break;
+            }
+
+            case OpCode::DEC_ADD:
+            case OpCode::DEC_SUB:
+            case OpCode::DEC_MUL:
+            case OpCode::DEC_DIV: {
+                const std::string_view name = opcode_name(op);
+                if (const Status s = pop_expect(Type::Dec(), name); !s.ok()) return s;
+                if (const Status s = pop_expect(Type::Dec(), name); !s.ok()) return s;
+                if (const Status s = push_vt(VerifyType::from_type(Type::Dec())); !s.ok()) return s;
+                if (const Status e = enqueue_edge(pc, next_pc, st); !e.ok()) return e;
+                break;
+            }
+
+            case OpCode::DEC_NEG:
+            case OpCode::DEC_ABS: {
+                const std::string_view name = opcode_name(op);
+                if (const Status s = pop_expect(Type::Dec(), name); !s.ok()) return s;
+                if (const Status s = push_vt(VerifyType::from_type(Type::Dec())); !s.ok()) return s;
+                if (const Status e = enqueue_edge(pc, next_pc, st); !e.ok()) return e;
+                break;
+            }
+
+            case OpCode::DEC_ROUND: {
+                if (const Status s = pop_expect(Type::Int(), "DEC_ROUND places"); !s.ok()) return s;
+                if (const Status s = pop_expect(Type::Dec(), "DEC_ROUND value"); !s.ok()) return s;
+                if (const Status s = push_vt(VerifyType::from_type(Type::Dec())); !s.ok()) return s;
+                if (const Status e = enqueue_edge(pc, next_pc, st); !e.ok()) return e;
+                break;
+            }
+
+            case OpCode::DEC_LT:
+            case OpCode::DEC_LE:
+            case OpCode::DEC_GT:
+            case OpCode::DEC_GE: {
+                const std::string_view name = opcode_name(op);
+                if (const Status s = pop_expect(Type::Dec(), name); !s.ok()) return s;
+                if (const Status s = pop_expect(Type::Dec(), name); !s.ok()) return s;
+                if (const Status s = push_vt(VerifyType::from_type(Type::Bool())); !s.ok()) return s;
+                if (const Status e = enqueue_edge(pc, next_pc, st); !e.ok()) return e;
+                break;
+            }
+
+            case OpCode::INT_TO_DEC: {
+                if (const Status s = pop_expect(Type::Int(), "INT_TO_DEC"); !s.ok()) return s;
+                if (const Status s = push_vt(VerifyType::from_type(Type::Dec())); !s.ok()) return s;
+                if (const Status e = enqueue_edge(pc, next_pc, st); !e.ok()) return e;
+                break;
+            }
+
+            case OpCode::F64_ADD:
+            case OpCode::F64_SUB:
+            case OpCode::F64_MUL:
+            case OpCode::F64_DIV: {
+                const std::string_view name = opcode_name(op);
+                if (const Status s = pop_expect(Type::F64(), name); !s.ok()) return s;
+                if (const Status s = pop_expect(Type::F64(), name); !s.ok()) return s;
+                if (const Status s = push_vt(VerifyType::from_type(Type::F64())); !s.ok()) return s;
+                if (const Status e = enqueue_edge(pc, next_pc, st); !e.ok()) return e;
+                break;
+            }
+
+            case OpCode::F64_NEG:
+            case OpCode::F64_SQRT: {
+                const std::string_view name = opcode_name(op);
+                if (const Status s = pop_expect(Type::F64(), name); !s.ok()) return s;
+                if (const Status s = push_vt(VerifyType::from_type(Type::F64())); !s.ok()) return s;
+                if (const Status e = enqueue_edge(pc, next_pc, st); !e.ok()) return e;
+                break;
+            }
+
+            case OpCode::F64_LT:
+            case OpCode::F64_LE:
+            case OpCode::F64_GT:
+            case OpCode::F64_GE: {
+                const std::string_view name = opcode_name(op);
+                if (const Status s = pop_expect(Type::F64(), name); !s.ok()) return s;
+                if (const Status s = pop_expect(Type::F64(), name); !s.ok()) return s;
+                if (const Status s = push_vt(VerifyType::from_type(Type::Bool())); !s.ok()) return s;
+                if (const Status e = enqueue_edge(pc, next_pc, st); !e.ok()) return e;
+                break;
+            }
+
+            case OpCode::INT_TO_F64: {
+                if (const Status s = pop_expect(Type::Int(), "INT_TO_F64"); !s.ok()) return s;
+                if (const Status s = push_vt(VerifyType::from_type(Type::F64())); !s.ok()) return s;
+                if (const Status e = enqueue_edge(pc, next_pc, st); !e.ok()) return e;
+                break;
+            }
+
+            case OpCode::F64_TO_INT: {
+                if (const Status s = pop_expect(Type::F64(), "F64_TO_INT"); !s.ok()) return s;
+                if (const Status s = push_vt(VerifyType::from_type(Type::Int())); !s.ok()) return s;
+                if (const Status e = enqueue_edge(pc, next_pc, st); !e.ok()) return e;
+                break;
+            }
+
+            case OpCode::DEC_TO_F64: {
+                if (const Status s = pop_expect(Type::Dec(), "DEC_TO_F64"); !s.ok()) return s;
+                if (const Status s = push_vt(VerifyType::from_type(Type::F64())); !s.ok()) return s;
+                if (const Status e = enqueue_edge(pc, next_pc, st); !e.ok()) return e;
+                break;
+            }
+
+            case OpCode::F64_TO_DEC: {
+                if (const Status s = pop_expect(Type::F64(), "F64_TO_DEC"); !s.ok()) return s;
+                if (const Status s = push_vt(VerifyType::from_type(Type::Dec())); !s.ok()) return s;
                 if (const Status e = enqueue_edge(pc, next_pc, st); !e.ok()) return e;
                 break;
             }
@@ -476,7 +631,7 @@ Status verify_function(const Module& module, std::size_t fn_index) {
                 const VerifyType left = st.stack.back();
                 st.stack.pop_back();
                 if (!unify_types(left, right).has_value() ||
-                    (!left.is_empty_array && left.concrete.is_unit())) {
+                    (!left.is_empty_array && (left.concrete.is_unit() || left.concrete.is_view()))) {
                     return fail_v(fn, pc, std::string(opcode_name(op)) + " requires matching value types");
                 }
                 if (const Status s = push_vt(VerifyType::from_type(Type::Bool())); !s.ok()) return s;
@@ -602,6 +757,18 @@ Status verify_function(const Module& module, std::size_t fn_index) {
 } // namespace
 
 Status verify_module(const Module& module) {
+    if (module.metadata.dec_scale != static_cast<std::uint32_t>(kDecScale)) {
+        return Status::fail(
+            ErrorCategory::BytecodeValidation,
+            "module decimal scale must be 10000 (4 fractional digits)",
+            0);
+    }
+    if (module.metadata.rounding_mode != RoundingMode::HalfEven) {
+        return Status::fail(
+            ErrorCategory::BytecodeValidation,
+            "module rounding mode must be HalfEven",
+            0);
+    }
     if (module.functions.empty() || module.functions.size() > Module::kMaxFunctions) {
         return Status::fail(
             ErrorCategory::BytecodeValidation,

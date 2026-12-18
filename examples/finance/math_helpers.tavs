@@ -1,0 +1,8 @@
+// Shared financial math helpers imported by portfolio.tavs.
+// Demonstrates versioned module imports and transitive @noalloc checking.
+
+@noalloc fn calc_fee(abs_notional: dec, fee_rate: dec) -> dec {
+    // Round per-position brokerage/exchange fee to 2 decimal places (cents)
+    // using Tavs's explicit IEEE Round Half-to-Even (Banker's Rounding).
+    return dec_round(abs_notional * fee_rate, 2);
+}

@@ -21,6 +21,12 @@ std::optional<std::uint16_t> Chunk::add_constant(Value value) {
     if (value.is_bool()) {
         return add_constant(Constant::from_bool(value.as_bool()));
     }
+    if (value.is_dec()) {
+        return add_constant(Constant::from_dec(value.as_dec_raw()));
+    }
+    if (value.is_f64()) {
+        return add_constant(Constant::from_f64(value.as_f64()));
+    }
     return std::nullopt;
 }
 

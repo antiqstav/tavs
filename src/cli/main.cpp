@@ -68,13 +68,13 @@ bool has_tbc_extension(const std::string& path) {
 }
 
 void print_usage(std::ostream& out) {
-    out << "Tavs Language & Virtual Machine (v2.0)\n\n"
+    out << "Tavs Language & Virtual Machine (v3.0 — Financial Computing)\n\n"
         << "Usage:\n"
         << "  tavs run <file.tavs> [--trace] [--no-opt] [--gc-stress]\n"
         << "                                                  Compile, verify, and execute\n"
         << "  tavs check <file.tavs>                          Lex, parse, resolve, and type-check\n"
         << "  tavs compile <file.tavs> -o <out.tbc> [--strip-debug] [--no-opt]\n"
-        << "                                                  Compile and write verified .tbc bytecode\n"
+        << "                                                  Compile and write verified .tbc v3.0 bytecode\n"
         << "  tavs disassemble <file.tbc|file.tavs> [--no-opt]\n"
         << "                                                  Inspect bytecode without executing\n"
         << "  tavs exec <file.tbc> [--trace] [--gc-stress]    Load, verify, and execute a .tbc file\n"
@@ -129,14 +129,15 @@ int cmd_check(int argc, char** argv) {
         return 1;
     }
 
-    const tavs::CheckResult checked = tavs::check_source(*source);
-    if (!checked.ok()) {
-        print_diagnostics(checked.errors, checked.error, *source);
+    const tavs::CompileResult compiled = tavs::compile_file(path, tavs::CompileOptions{});
+    if (!compiled.ok()) {
+        print_diagnostics(compiled.errors, compiled.error, *source);
         return 1;
     }
 
-    std::cout << "OK (" << checked.checked->functions().size() - 1
-              << " function(s), " << checked.checked->local_count()
+    const auto& entry_fn = compiled.module->functions[compiled.module->entry_function];
+    std::cout << "OK (" << compiled.module->functions.size() - 1
+              << " function(s), " << entry_fn.local_types.size()
               << " entry local slot(s))\n";
     return 0;
 }
@@ -181,7 +182,7 @@ int cmd_run(int argc, char** argv) {
         return 1;
     }
 
-    const tavs::CompileResult compiled = tavs::compile_source(*source, compile_opts);
+    const tavs::CompileResult compiled = tavs::compile_file(path, compile_opts);
     if (!compiled.ok()) {
         print_diagnostics(compiled.errors, compiled.error, *source);
         return 1;
@@ -255,7 +256,7 @@ int cmd_compile(int argc, char** argv) {
         return 1;
     }
 
-    const tavs::CompileResult compiled = tavs::compile_source(*source, compile_opts);
+    const tavs::CompileResult compiled = tavs::compile_file(input_path, compile_opts);
     if (!compiled.ok()) {
         print_diagnostics(compiled.errors, compiled.error, *source);
         return 1;
@@ -395,7 +396,7 @@ int cmd_disassemble(int argc, char** argv) {
         return 1;
     }
 
-    const tavs::CompileResult compiled = tavs::compile_source(*source, compile_opts);
+    const tavs::CompileResult compiled = tavs::compile_file(path, compile_opts);
     if (!compiled.ok()) {
         print_diagnostics(compiled.errors, compiled.error, *source);
         return 1;
@@ -440,7 +441,7 @@ int cmd_debug(int argc, char** argv) {
         return 1;
     }
 
-    const tavs::CompileResult compiled = tavs::compile_source(*source, compile_opts);
+    const tavs::CompileResult compiled = tavs::compile_file(path, compile_opts);
     if (!compiled.ok()) {
         print_diagnostics(compiled.errors, compiled.error, *source);
         return 1;
