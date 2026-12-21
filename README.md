@@ -1,6 +1,6 @@
 # Tavs
 
-**Tavs** is an original C++20 statically typed programming language, optimizing bytecode compiler, `.tbc` v3.0 binary verifier, managed-heap virtual machine with mark-and-sweep GC, **in-memory x86-64 W^X native JIT backend**, and **versioned C/Python embedding runtime** designed for deterministic financial computing.
+**Tavs** is an original C++20 statically typed programming language, optimizing bytecode compiler, `.tbc` v3.0 binary verifier, managed-heap virtual machine with mark-and-sweep GC, **in-memory x86-64 W^X native JIT backend**, and **versioned C/Python embedding runtime** designed for deterministic financial computing (named after yours truly).
 
 ## Features (v3.0 — Financial Computing)
 
